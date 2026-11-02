@@ -15,6 +15,8 @@ function downloadAuditExcel(di, currency) {
     'Opening Bal': day.openingBalance,
     'Credits': day.credits || 0,
     'Debits': day.debits || 0,
+    'Charges': day.fees || 0,
+    'Cheque Returns': day.chequeReturns || 0,
     'Closing Bal': day.closingBalance,
     'OD Balance': day.odBalance || 0,
     'Rate %': day.odBalance > 0 ? day.rate : '',
@@ -26,6 +28,8 @@ function downloadAuditExcel(di, currency) {
     'Opening Bal': '',
     'Credits': di.dailySchedule.reduce((s, d) => s + d.credits, 0),
     'Debits': di.dailySchedule.reduce((s, d) => s + d.debits, 0),
+    'Charges': di.dailySchedule.reduce((s, d) => s + (d.fees || 0), 0),
+    'Cheque Returns': di.dailySchedule.reduce((s, d) => s + (d.chequeReturns || 0), 0),
     'Closing Bal': '',
     'OD Balance': '',
     'Rate %': '',
@@ -50,7 +54,8 @@ function downloadAuditExcel(di, currency) {
   const wsSchedule = XLSX.utils.json_to_sheet(rows);
   wsSchedule['!cols'] = [
     { wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 14 },
-    { wch: 16 }, { wch: 14 }, { wch: 8 }, { wch: 6 }, { wch: 14 },
+    { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 14 },
+    { wch: 8 }, { wch: 6 }, { wch: 14 },
   ];
   XLSX.utils.book_append_sheet(wb, wsSchedule, 'Daily Audit Schedule');
 
@@ -81,11 +86,13 @@ function downloadAuditPDF(di, currency, statusCfg) {
   const scheduleRows = di.dailySchedule.map(day => {
     const hasOD = day.odBalance > 0;
     const bg = hasOD ? 'background:#fef2f2;' : '';
+    const dayFees = (day.fees || 0) + (day.chequeReturns || 0);
     return `<tr style="${bg}">
       <td>${escapeHtml(day.date)}</td>
       <td class="r">${fc(day.openingBalance)}</td>
       <td class="r" style="color:${day.credits > 0 ? '#16a34a' : '#000'}">${day.credits > 0 ? fc(day.credits) : '--'}</td>
       <td class="r" style="color:${day.debits > 0 ? '#dc2626' : '#000'}">${day.debits > 0 ? fc(day.debits) : '--'}</td>
+      <td class="r" style="color:${dayFees > 0 ? '#9333ea' : '#000'}">${dayFees > 0 ? fc(dayFees) : '--'}</td>
       <td class="r" style="font-weight:600">${fc(day.closingBalance)}</td>
       <td class="r" style="font-weight:${hasOD ? 700 : 400};color:${hasOD ? '#dc2626' : '#000'}">${hasOD ? fc(day.odBalance) : '--'}</td>
       <td class="r">${hasOD ? day.rate.toFixed(2) + '%' : '--'}</td>
@@ -96,6 +103,7 @@ function downloadAuditPDF(di, currency, statusCfg) {
 
   const totalCredits = fc(di.dailySchedule.reduce((s, d) => s + d.credits, 0));
   const totalDebits = fc(di.dailySchedule.reduce((s, d) => s + d.debits, 0));
+  const totalCharges = fc(di.dailySchedule.reduce((s, d) => s + (d.fees || 0) + (d.chequeReturns || 0), 0));
 
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8">
 <title>Audit Schedule</title>
@@ -131,12 +139,12 @@ function downloadAuditPDF(di, currency, statusCfg) {
 
 <table>
 <thead><tr>
-  <th>Value Date</th><th class="r">Opening Bal</th><th class="r">Credits</th><th class="r">Debits</th>
+  <th>Value Date</th><th class="r">Opening Bal</th><th class="r">Credits</th><th class="r">Debits</th><th class="r">Charges</th>
   <th class="r">Closing Bal</th><th class="r">OD Balance</th><th class="r">Rate %</th><th class="r">Denom</th><th class="r">Daily Interest</th>
 </tr></thead>
 <tbody>${scheduleRows}</tbody>
 <tfoot><tr>
-  <td>Totals</td><td></td><td class="r">${totalCredits}</td><td class="r">${totalDebits}</td>
+  <td>Totals</td><td></td><td class="r">${totalCredits}</td><td class="r">${totalDebits}</td><td class="r">${totalCharges}</td>
   <td></td><td></td><td></td><td></td><td class="r" style="color:#7c3aed">${fc(di.expectedInterest)}</td>
 </tr></tfoot>
 </table>
@@ -432,13 +440,19 @@ function DailyInterestView({
         </div>
 
         {/* Data quality notes */}
-        {(di.missingValueDateCount > 0 || di.excludedFutureCount > 0) && (
+        {(di.missingValueDateCount > 0 || di.excludedFutureCount > 0 || di.totalChequeReturns > 0 || di.totalFees > 0) && (
           <div style={{ marginTop: '16px', fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
             {di.missingValueDateCount > 0 && (
               <p>{formatNumber(di.missingValueDateCount)} transaction(s) had no value date — posting date was used instead.</p>
             )}
             {di.excludedFutureCount > 0 && (
               <p>{formatNumber(di.excludedFutureCount)} future-dated transaction(s) were excluded from the analysis.</p>
+            )}
+            {di.totalChequeReturns > 0 && (
+              <p>Cheque returns detected ({formatCurrency(di.totalChequeReturns, currency)} total). These appeared as negative credits and were correctly treated as debits (balance reductions).</p>
+            )}
+            {di.totalFees > 0 && (
+              <p>Bank charges of {formatCurrency(di.totalFees, currency)} were included as debits in the daily balance reconstruction.</p>
             )}
           </div>
         )}
@@ -486,6 +500,7 @@ function DailyInterestView({
                   <th style={{ textAlign: 'right' }}>Opening Bal</th>
                   <th style={{ textAlign: 'right' }}>Credits</th>
                   <th style={{ textAlign: 'right' }}>Debits</th>
+                  <th style={{ textAlign: 'right' }}>Charges</th>
                   <th style={{ textAlign: 'right' }}>Closing Bal</th>
                   <th style={{ textAlign: 'right' }}>OD Balance</th>
                   <th style={{ textAlign: 'right' }}>Rate %</th>
@@ -508,6 +523,9 @@ function DailyInterestView({
                       </td>
                       <td style={{ textAlign: 'right', fontFamily: 'monospace', color: day.debits > 0 ? '#e74c3c' : undefined }}>
                         {day.debits > 0 ? formatCurrency(day.debits, currency) : '--'}
+                      </td>
+                      <td style={{ textAlign: 'right', fontFamily: 'monospace', color: (day.fees || 0) + (day.chequeReturns || 0) > 0 ? '#9333ea' : undefined }}>
+                        {(day.fees || 0) + (day.chequeReturns || 0) > 0 ? formatCurrency((day.fees || 0) + (day.chequeReturns || 0), currency) : '--'}
                       </td>
                       <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
                         {formatCurrency(day.closingBalance, currency)}
@@ -537,6 +555,9 @@ function DailyInterestView({
                   </td>
                   <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>
                     {formatCurrency(di.dailySchedule.reduce((s, d) => s + d.debits, 0), currency)}
+                  </td>
+                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: '#9333ea' }}>
+                    {formatCurrency(di.dailySchedule.reduce((s, d) => s + (d.fees || 0) + (d.chequeReturns || 0), 0), currency)}
                   </td>
                   <td></td>
                   <td></td>

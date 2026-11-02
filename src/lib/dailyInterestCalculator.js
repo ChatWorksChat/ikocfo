@@ -107,9 +107,18 @@ export function calculateDailyInterest({
       missingValueDateCount++;
     }
 
-    // Use abs() because some PDFs represent debits/credits as negative values
-    const debit = Math.abs(parseNumeric(tx.debit));
-    const credit = Math.abs(parseNumeric(tx.credit));
+    // Parse debit — always positive
+    const rawDebit = parseNumeric(tx.debit);
+    const debit = Math.abs(rawDebit);
+
+    // Parse credit — preserve sign: negative credit = cheque return (reversal)
+    const rawCredit = parseNumeric(tx.credit);
+    const credit = rawCredit >= 0 ? rawCredit : 0;
+    const returnedAmount = rawCredit < 0 ? Math.abs(rawCredit) : 0;
+
+    // Parse fees/charges — always positive, treated as debit
+    const fees = Math.abs(parseNumeric(tx.fees));
+
     const isODInterest = tx.classification === 'overdraft_interest';
 
     // Handle future-dated transactions (after period end) — exclude
@@ -120,8 +129,8 @@ export function calculateDailyInterest({
 
     // Handle back-valued transactions (before period start) — adjust opening balance
     if (effectiveValueDate < pStart) {
-      // Credits increase balance, debits decrease it
-      backValuedAdjustment += credit - debit;
+      // Credits increase balance, debits/returns/fees decrease it
+      backValuedAdjustment += credit - debit - returnedAmount - fees;
       continue;
     }
 
@@ -130,6 +139,8 @@ export function calculateDailyInterest({
       postingDate,
       debit,
       credit,
+      returnedAmount,
+      fees,
       isODInterest,
       description: tx.description || '',
     });
@@ -144,11 +155,13 @@ export function calculateDailyInterest({
   for (const tx of parsedTxns) {
     const key = toDateKey(tx.effectiveValueDate);
     if (!dailyMovements.has(key)) {
-      dailyMovements.set(key, { credits: 0, debits: 0 });
+      dailyMovements.set(key, { credits: 0, debits: 0, fees: 0, chequeReturns: 0 });
     }
     const entry = dailyMovements.get(key);
     entry.credits += tx.credit;
-    entry.debits += tx.debit;
+    entry.debits += tx.debit + tx.returnedAmount + tx.fees;
+    entry.fees += tx.fees;
+    entry.chequeReturns += tx.returnedAmount;
   }
 
   // Step 3: Iterate every calendar day, building daily schedule
@@ -159,13 +172,16 @@ export function calculateDailyInterest({
   let daysInOverdraft = 0;
   let sumODBalance = 0;
 
+  let totalFees = 0;
+  let totalChequeReturns = 0;
+
   let currentDate = new Date(pStart);
   const endDate = new Date(pEnd);
   let totalDays = 0;
 
   while (currentDate <= endDate) {
     const key = toDateKey(currentDate);
-    const movements = dailyMovements.get(key) || { credits: 0, debits: 0 };
+    const movements = dailyMovements.get(key) || { credits: 0, debits: 0, fees: 0, chequeReturns: 0 };
 
     const dayOpeningBal = runningBalance;
     // Credits increase balance (make it less negative), debits decrease it (make it more negative)
@@ -187,11 +203,16 @@ export function calculateDailyInterest({
       maxODBalance = odBalance;
     }
 
+    totalFees += movements.fees;
+    totalChequeReturns += movements.chequeReturns;
+
     dailySchedule.push({
       date: key,
       openingBalance: dayOpeningBal,
       credits: movements.credits,
       debits: movements.debits,
+      fees: movements.fees,
+      chequeReturns: movements.chequeReturns,
       closingBalance: closingBal,
       odBalance,
       rate,
@@ -243,5 +264,7 @@ export function calculateDailyInterest({
     missingValueDateCount,
     excludedFutureCount,
     backValuedAdjustment,
+    totalFees,
+    totalChequeReturns,
   };
 }
