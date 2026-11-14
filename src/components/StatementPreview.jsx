@@ -171,6 +171,11 @@ export default function StatementPreview({ parsedData, onConfirm }) {
     const dateCol = Object.entries(mapping).find(([, t]) => t === 'date')?.[0];
     const valueDateCol = Object.entries(mapping).find(([, t]) => t === 'valueDate')?.[0];
 
+    // Period actually in force for this detection pass (entered by the user, or detected below).
+    // Needed so the bank-interest detection only counts the interest debit for THIS period.
+    let effectiveStart = periodStart ? parseDate(periodStart) : null;
+    let effectiveEnd = periodEnd ? parseDate(periodEnd) : null;
+
     if (!periodStart || !periodEnd) {
       let detectedStart = null;
       let detectedEnd = null;
@@ -214,11 +219,17 @@ export default function StatementPreview({ parsedData, onConfirm }) {
 
       // (2) Fall back to transaction date range
       if (!detectedStart || !detectedEnd) {
-        // Collect dates from both date and valueDate columns
+        // Use POSTING dates only. Value dates run past the statement period
+        // (a cheque banked on the last day is value-dated days later, month-end
+        // interest is value-dated the 1st of next month); using them stretches
+        // the period and adds whole days of interest. Fall back to value dates
+        // only when the statement has no posting-date column.
         const allDates = [];
         for (const r of rows) {
           if (dateCol) { const d = parseDate(r[dateCol]); if (d) allDates.push(d); }
-          if (valueDateCol) { const d = parseDate(r[valueDateCol]); if (d) allDates.push(d); }
+        }
+        if (allDates.length === 0 && valueDateCol) {
+          for (const r of rows) { const d = parseDate(r[valueDateCol]); if (d) allDates.push(d); }
         }
         allDates.sort((a, b) => a - b);
         if (allDates.length > 0) {
@@ -229,6 +240,8 @@ export default function StatementPreview({ parsedData, onConfirm }) {
 
       if (detectedStart && !periodStart) setPeriodStart(fmt(detectedStart));
       if (detectedEnd && !periodEnd) setPeriodEnd(fmt(detectedEnd));
+      if (!effectiveStart) effectiveStart = detectedStart;
+      if (!effectiveEnd) effectiveEnd = detectedEnd;
     }
 
     // --- Bank interest charged ---
@@ -239,7 +252,7 @@ export default function StatementPreview({ parsedData, onConfirm }) {
       const classified = matchedTemplate
         ? classifyWithTemplate(mapped, matchedTemplate)
         : classifyTransactions(mapped);
-      let detectedInterest = detectBankInterestCharged(classified);
+      let detectedInterest = detectBankInterestCharged(classified, effectiveStart, effectiveEnd);
 
       // Also check mapped interest column (if any)
       if (detectedInterest === 0) {
@@ -298,6 +311,7 @@ export default function StatementPreview({ parsedData, onConfirm }) {
       const debitCol = Object.entries(mapping).find(([, t]) => t === 'debit')?.[0];
       const creditCol = Object.entries(mapping).find(([, t]) => t === 'credit')?.[0];
       const dateColKey = Object.entries(mapping).find(([, t]) => t === 'date')?.[0];
+      const feesCol = Object.entries(mapping).find(([, t]) => t === 'fees')?.[0];
 
       if (balCol && !openingBalance) {
         let detected = null;
@@ -360,15 +374,16 @@ export default function StatementPreview({ parsedData, onConfirm }) {
           }
         }
 
-        // (3) Derive from first dated transaction: opening = balance - credit + debit
+        // (3) Derive from first dated transaction: opening = balance - credit + debit + charges
         if (detected == null && (obMethod === 'first_transaction' || obMethod === 'auto') && dateColKey) {
           for (const row of rows) {
             if (!parseDate(row[dateColKey])) continue;
             const bal = parseNumeric(row[balCol]);
             const dr = debitCol ? parseNumeric(row[debitCol]) : 0;
             const cr = creditCol ? parseNumeric(row[creditCol]) : 0;
+            const fee = feesCol ? parseNumeric(row[feesCol]) : 0;
             if (bal !== 0) {
-              detected = bal - cr + dr;
+              detected = bal - cr + dr + fee;
               break;
             }
           }

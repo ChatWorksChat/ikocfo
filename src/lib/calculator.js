@@ -27,6 +27,7 @@ export function runCalculation({
   transactions, currency, nominalRate, overdraftLimit,
   includeXIRR, fileName,
   openingBalance, periodStart, periodEnd, bankInterestCharged, tolerancePercent,
+  rateChanges,
 }) {
   // Classify transactions to separate OD interest from other-facility interest
   const classified = classifyTransactions(transactions);
@@ -55,6 +56,7 @@ export function runCalculation({
       periodEnd,
       bankInterestCharged: bankInterestCharged || 0,
       tolerancePercent: tolerancePercent || 5,
+      rateChanges: rateChanges || [],
     });
 
     if (dailyResult.error) {

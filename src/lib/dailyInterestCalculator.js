@@ -26,11 +26,27 @@ function addDays(d, n) {
 /**
  * Auto-detect the total bank OD interest charged from classified transactions.
  * Looks for transactions classified as 'overdraft_interest' and sums their debit amounts.
+ *
+ * When periodStart/periodEnd are given, only the interest debit that belongs to
+ * that period is counted. A month's interest is posted on the last day of the
+ * month and value-dated the 1st of the next month, so a statement that starts on
+ * the previous month-end row also carries the PREVIOUS month's interest debit.
+ * Rule: take the later of posting date and value date; it must fall after
+ * periodStart and no later than the day after periodEnd.
  */
-export function detectBankInterestCharged(classifiedTransactions) {
+export function detectBankInterestCharged(classifiedTransactions, periodStart, periodEnd) {
+  const pStart = periodStart ? parseDate(periodStart) : null;
+  const pEnd = periodEnd ? parseDate(periodEnd) : null;
+  const windowEnd = pEnd ? addDays(pEnd, 1) : null;
   let total = 0;
   for (const tx of classifiedTransactions) {
     if (tx.classification === 'overdraft_interest') {
+      if (pStart && windowEnd) {
+        const posted = parseDate(tx.date);
+        const valued = parseDate(tx.valueDate);
+        const effective = posted && valued ? (valued > posted ? valued : posted) : (valued || posted);
+        if (!effective || effective <= pStart || effective > windowEnd) continue;
+      }
       // Interest debits appear as debit amounts. Use abs() because some PDFs
       // represent debits as negative values (e.g., BOA: "- 186,390.16").
       const debit = Math.abs(parseNumeric(tx.debit));
@@ -58,6 +74,9 @@ export function detectBankInterestCharged(classifiedTransactions) {
  * @param {Date|string} params.periodEnd - End date of the analysis period
  * @param {number} params.bankInterestCharged - Bank's stated OD interest charge for the period
  * @param {number} [params.tolerancePercent=5] - Tolerance % for matching determination
+ * @param {Array}  [params.rateChanges] - Optional mid-period rate changes:
+ *   [{ effectiveDate: Date|string, rate: number }]. nominalRate applies until the
+ *   first effectiveDate; each entry applies from its effectiveDate onwards.
  * @returns {Object} Daily interest calculation results
  */
 export function calculateDailyInterest({
@@ -69,6 +88,7 @@ export function calculateDailyInterest({
   periodEnd,
   bankInterestCharged,
   tolerancePercent = 5,
+  rateChanges = [],
 }) {
   const pStart = parseDate(periodStart);
   const pEnd = parseDate(periodEnd);
@@ -81,6 +101,20 @@ export function calculateDailyInterest({
   if (rate <= 0) {
     return { error: 'Nominal rate must be greater than zero.' };
   }
+
+  // Optional rate schedule (e.g. CBR change mid-month), sorted by effective date
+  const rateSchedule = (rateChanges || [])
+    .map(rc => ({ from: parseDate(rc.effectiveDate), rate: parseNumeric(rc.rate) }))
+    .filter(rc => rc.from && rc.rate > 0)
+    .sort((a, b) => a.from - b.from);
+  const rateOn = (d) => {
+    let r = rate;
+    for (const rc of rateSchedule) {
+      if (rc.from <= d) r = rc.rate;
+      else break;
+    }
+    return r;
+  };
 
   const daysInYear = getDaysInYear(currency);
   const dayCountBasis = currency === 'KES' ? 'Actual/365' : 'Actual/360';
@@ -116,34 +150,57 @@ export function calculateDailyInterest({
     const credit = rawCredit >= 0 ? rawCredit : 0;
     const returnedAmount = rawCredit < 0 ? Math.abs(rawCredit) : 0;
 
-    // Parse fees/charges — always positive, treated as debit
-    const fees = Math.abs(parseNumeric(tx.fees));
+    // Parse fees/charges — keep the sign: a positive value is a charge (debit),
+    // a negative value is a charge REVERSAL/refund (credit). Never abs() this.
+    const rawFees = parseNumeric(tx.fees);
+    const fees = rawFees > 0 ? rawFees : 0;
+    const feeReversal = rawFees < 0 ? -rawFees : 0;
 
     const isODInterest = tx.classification === 'overdraft_interest';
 
-    // Handle future-dated transactions (after period end) — exclude
-    if (effectiveValueDate > pEnd) {
-      excludedFutureCount++;
-      continue;
+    // Principal (debit / credit / cheque return) follows the VALUE date.
+    const hasPrincipal = debit !== 0 || rawCredit !== 0;
+    // A charge that rides on a transaction row (RTGS fee, unpaid-cheque charge)
+    // is debited when the row is POSTED — the row's value date belongs to the
+    // principal. A charge on a row of its own, or on a row that is itself a bank
+    // fee / interest entry (ledger fees + excise), follows that row's value date.
+    const isFeeRow = tx.classification === 'fee' || isODInterest;
+    const feeDate = hasPrincipal && !isFeeRow ? postingDate : effectiveValueDate;
+
+    const movements = [];
+    if (hasPrincipal) {
+      movements.push({ date: effectiveValueDate, credit, debit, returnedAmount, fees: 0, feeReversal: 0, principal: true });
+    }
+    if (rawFees !== 0) {
+      movements.push({ date: feeDate, credit: 0, debit: 0, returnedAmount: 0, fees, feeReversal, principal: false });
     }
 
-    // Handle back-valued transactions (before period start) — adjust opening balance
-    if (effectiveValueDate < pStart) {
-      // Credits increase balance, debits/returns/fees decrease it
-      backValuedAdjustment += credit - debit - returnedAmount - fees;
-      continue;
-    }
+    for (const mv of movements) {
+      // Future-dated (after period end) — exclude
+      if (mv.date > pEnd) {
+        if (mv.principal || !hasPrincipal) excludedFutureCount++;
+        continue;
+      }
 
-    parsedTxns.push({
-      effectiveValueDate,
-      postingDate,
-      debit,
-      credit,
-      returnedAmount,
-      fees,
-      isODInterest,
-      description: tx.description || '',
-    });
+      // Back-valued (before period start) — adjust opening balance.
+      // Credits and fee reversals increase the balance; debits, returns and fees reduce it.
+      if (mv.date < pStart) {
+        backValuedAdjustment += mv.credit + mv.feeReversal - mv.debit - mv.returnedAmount - mv.fees;
+        continue;
+      }
+
+      parsedTxns.push({
+        effectiveValueDate: mv.date,
+        postingDate,
+        debit: mv.debit,
+        credit: mv.credit,
+        returnedAmount: mv.returnedAmount,
+        fees: mv.fees,
+        feeReversal: mv.feeReversal,
+        isODInterest,
+        description: tx.description || '',
+      });
+    }
   }
 
   // Apply back-valued adjustment to opening balance
@@ -158,9 +215,10 @@ export function calculateDailyInterest({
       dailyMovements.set(key, { credits: 0, debits: 0, fees: 0, chequeReturns: 0 });
     }
     const entry = dailyMovements.get(key);
-    entry.credits += tx.credit;
+    entry.credits += tx.credit + tx.feeReversal;
     entry.debits += tx.debit + tx.returnedAmount + tx.fees;
-    entry.fees += tx.fees;
+    // Net charges for the day (a reversal shows as a negative charge)
+    entry.fees += tx.fees - tx.feeReversal;
     entry.chequeReturns += tx.returnedAmount;
   }
 
@@ -191,7 +249,8 @@ export function calculateDailyInterest({
     const odBalance = Math.max(0, -closingBal);
 
     // Daily interest on the OD exposure
-    const dailyInterest = odBalance * (rate / 100) / daysInYear;
+    const dayRate = rateOn(currentDate);
+    const dailyInterest = odBalance * (dayRate / 100) / daysInYear;
 
     totalExpectedInterest += dailyInterest;
 
@@ -215,7 +274,7 @@ export function calculateDailyInterest({
       chequeReturns: movements.chequeReturns,
       closingBalance: closingBal,
       odBalance,
-      rate,
+      rate: dayRate,
       denominator: daysInYear,
       dailyInterest,
     });

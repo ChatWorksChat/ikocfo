@@ -440,7 +440,7 @@ function DailyInterestView({
         </div>
 
         {/* Data quality notes */}
-        {(di.missingValueDateCount > 0 || di.excludedFutureCount > 0 || di.totalChequeReturns > 0 || di.totalFees > 0) && (
+        {(di.missingValueDateCount > 0 || di.excludedFutureCount > 0 || di.totalChequeReturns > 0 || di.totalFees !== 0) && (
           <div style={{ marginTop: '16px', fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)' }}>
             {di.missingValueDateCount > 0 && (
               <p>{formatNumber(di.missingValueDateCount)} transaction(s) had no value date — posting date was used instead.</p>
@@ -451,8 +451,8 @@ function DailyInterestView({
             {di.totalChequeReturns > 0 && (
               <p>Cheque returns detected ({formatCurrency(di.totalChequeReturns, currency)} total). These appeared as negative credits and were correctly treated as debits (balance reductions).</p>
             )}
-            {di.totalFees > 0 && (
-              <p>Bank charges of {formatCurrency(di.totalFees, currency)} were included as debits in the daily balance reconstruction.</p>
+            {di.totalFees !== 0 && (
+              <p>Net bank charges of {formatCurrency(di.totalFees, currency)} were included in the daily balance reconstruction. A charge on a transaction row is applied on its posting date; a stand-alone fee row is applied on its value date; reversed charges are credited back.</p>
             )}
           </div>
         )}
