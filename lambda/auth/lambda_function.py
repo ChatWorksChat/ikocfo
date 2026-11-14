@@ -200,6 +200,46 @@ def send_otp(user, code):
     return {'channel': 'email'}
 
 
+def send_login_otp(user, code):
+    """Send login OTP via BOTH email and SMS (if available). Returns list of channels used."""
+    channels = []
+    # Always send email
+    send_login_code_email(user['email'], code)
+    channels.append('email')
+    # Also send SMS if phone is available and Twilio is configured
+    phone = user.get('phone_number', '')
+    if phone and TWILIO_ACCOUNT_SID:
+        if send_sms_otp(phone, code):
+            channels.append('sms')
+    return channels
+
+
+def send_login_code_email(email, code):
+    subject = 'IKO CFO — Login Verification Code'
+    body = f"""Hello,
+
+Your IKO CFO login verification code is: {code}
+
+This code expires in 5 minutes.
+
+If you did not attempt to log in, please change your password immediately.
+
+— IKO CFO Team
+"""
+    html = f"""
+<div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 32px;">
+  <h2 style="color: #8458a3;">IKO CFO</h2>
+  <p>Your login verification code is:</p>
+  <div style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #8458a3;
+              padding: 20px; text-align: center; background: #f9f9ff; border-radius: 8px;
+              margin: 20px 0;">{code}</div>
+  <p style="color: #666;">This code expires in 5 minutes.</p>
+  <p style="color: #999; font-size: 12px;">If you did not attempt to log in, please change your password immediately.</p>
+</div>
+"""
+    return send_email(email, subject, body, html)
+
+
 def send_credentials_email(email, password):
     subject = 'IKO CFO — Your Admin Account Credentials'
     body = f"""Hello,
@@ -503,6 +543,8 @@ def handle_login(body):
             methods.append('totp')
         if has_webauthn:
             methods.append('webauthn')
+        # OTP via email/SMS is always available as a fallback
+        methods.append('otp')
         mfa_token = create_mfa_token(email)
         return response(200, {
             'mfaRequired': True,
@@ -858,6 +900,21 @@ def handle_mfa_verify(body):
             UpdateExpression='SET mfaRecoveryCodes = :rc, lastLoginAt = :t',
             ExpressionAttributeValues={':rc': updated_codes, ':t': now_iso()},
         )
+    elif method == 'otp':
+        # Verify OTP code sent via email/SMS
+        stored_code = user.get('mfaLoginCode', '')
+        code_expiry = int(user.get('mfaLoginCodeExpiry', 0))
+        if not stored_code or int(time.time()) > code_expiry:
+            return response(400, {'error': 'Code has expired. Please request a new one.'})
+        if code != stored_code:
+            return response(400, {'error': 'Invalid verification code.'})
+
+        # Clear the used code
+        table.update_item(
+            Key={'email': email},
+            UpdateExpression='SET lastLoginAt = :t REMOVE mfaLoginCode, mfaLoginCodeExpiry',
+            ExpressionAttributeValues={':t': now_iso()},
+        )
     else:
         # Verify TOTP code
         secret = user.get('mfaTotpSecret')
@@ -871,6 +928,45 @@ def handle_mfa_verify(body):
         )
 
     return response(200, {'user': build_user_data(user)})
+
+
+def handle_mfa_send_otp(body):
+    """Send a login OTP via email (and SMS if available) during MFA challenge."""
+    mfa_token = body.get('mfaToken', '')
+
+    if not mfa_token:
+        return response(400, {'error': 'MFA token is required.'})
+
+    email = verify_mfa_token(mfa_token)
+    if not email:
+        return response(401, {'error': 'MFA session expired. Please log in again.'})
+
+    try:
+        result = table.get_item(Key={'email': email})
+    except ClientError:
+        return response(500, {'error': 'Database error.'})
+
+    if 'Item' not in result:
+        return response(404, {'error': 'User not found.'})
+
+    user = result['Item']
+
+    # Generate code and store with 5-minute TTL
+    code = generate_code()
+    expiry = int(time.time()) + 300
+    table.update_item(
+        Key={'email': email},
+        UpdateExpression='SET mfaLoginCode = :c, mfaLoginCodeExpiry = :e',
+        ExpressionAttributeValues={':c': code, ':e': expiry},
+    )
+
+    # Send via both email and SMS
+    channels = send_login_otp(user, code)
+
+    return response(200, {
+        'message': 'Verification code sent.',
+        'channels': channels,
+    })
 
 
 def handle_mfa_status(body):
@@ -2555,6 +2651,9 @@ def lambda_handler(event, context):
 
     if method == 'POST' and path == '/auth/mfa/verify':
         return handle_mfa_verify(body)
+
+    if method == 'POST' and path == '/auth/mfa/send-otp':
+        return handle_mfa_send_otp(body)
 
     if method == 'POST' and path == '/auth/mfa/status':
         return handle_mfa_status(body)

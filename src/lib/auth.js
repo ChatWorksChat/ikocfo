@@ -126,6 +126,18 @@ export async function verifyMfa(mfaToken, code, method = 'totp') {
   }
 }
 
+export async function sendMfaOtp(mfaToken) {
+  try {
+    const data = await apiCall('/auth/mfa/send-otp', { mfaToken });
+    if (data.error) {
+      return { success: false, error: data.error };
+    }
+    return { success: true, channels: data.channels, message: data.message };
+  } catch {
+    return { success: false, error: 'Unable to connect to server. Please try again.' };
+  }
+}
+
 export async function setupTotp(email) {
   try {
     const data = await apiCall('/auth/mfa/totp/setup', { email });
