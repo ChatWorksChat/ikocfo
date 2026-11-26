@@ -364,11 +364,15 @@ export default function StatementPreview({ parsedData, onConfirm }) {
           bfKeywords.unshift(new RegExp(obPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
         }
 
-        // Helper: extract the last monetary-looking value from a row's cells
-        const extractAmount = (cells) => {
-          const reversed = [...cells].reverse();
-          for (const cell of reversed) {
-            const cellStr = String(cell || '').trim();
+        // Helper: extract the first monetary-looking value from a row's cells,
+        // scanning left-to-right from startIdx.  This finds the value nearest to
+        // a matched keyword rather than the rightmost value on the row.
+        // PDF preamble rows often contain multiple figures on one line, e.g.:
+        //   "Opening Balance -4,996,173.70  Available Balance -26,078,571.35"
+        // We want the first number after the keyword, not the last.
+        const extractAmountFrom = (cells, startIdx = 0) => {
+          for (let i = startIdx; i < cells.length; i++) {
+            const cellStr = String(cells[i] || '').trim();
             // Strip currency codes (e.g., "-KES 12,640,421.05" → "-12,640,421.05")
             const stripped = cellStr.replace(/\s/g, '').replace(/[A-Za-z]{2,4}/g, '');
             if (/^-?[\d,]+\.?\d*$/.test(stripped) || /^-?\d[\d,]*(\.\d+)?$/.test(stripped)) {
@@ -383,11 +387,28 @@ export default function StatementPreview({ parsedData, onConfirm }) {
         if (obMethod === 'preamble' || obMethod === 'auto') {
           const preambleRows = rawRows.slice(0, headerRowIdx);
           for (const row of preambleRows) {
-            const rowText = row.map(c => String(c || '')).join(' ');
-            if (bfKeywords.some(p => p.test(rowText))) {
-              detected = extractAmount(row);
-              if (detected != null) break;
+            // Find which cell contains the keyword so we extract the nearest
+            // numeric value, not an unrelated figure further along the row.
+            let keywordIdx = -1;
+            for (let i = 0; i < row.length; i++) {
+              const cellText = String(row[i] || '');
+              if (bfKeywords.some(p => p.test(cellText))) {
+                keywordIdx = i;
+                break;
+              }
             }
+
+            if (keywordIdx >= 0) {
+              // Scan from the keyword cell rightwards
+              detected = extractAmountFrom(row, keywordIdx);
+            } else {
+              // Keyword not in a single cell — check joined row text
+              const rowText = row.map(c => String(c || '')).join(' ');
+              if (bfKeywords.some(p => p.test(rowText))) {
+                detected = extractAmountFrom(row, 0);
+              }
+            }
+            if (detected != null) break;
           }
         }
 
