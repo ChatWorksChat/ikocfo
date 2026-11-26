@@ -390,15 +390,22 @@ export default function StatementPreview({ parsedData, onConfirm }) {
         }
 
         // (2) Scan data rows for B/F / Opening Balance descriptions
+        //     Check description, reference, and any other text columns — some banks
+        //     put "BALANCE B/F" in what is labelled "Reference" or "Particulars".
         if (detected == null && (obMethod === 'brought_forward' || obMethod === 'auto')) {
-          if (descCol) {
+          const refCol = Object.entries(mapping).find(([, t]) => t === 'reference')?.[0];
+          const textCols = [descCol, refCol].filter(Boolean);
+          if (textCols.length > 0) {
             const bfPatterns = [/brought?\s*f(or)?w/i, /\bb\.?\/?f\.?\b/i, /opening\s*bal/i, /balance\s*b\.?\/?f/i];
             if (obPattern) {
               bfPatterns.unshift(new RegExp(obPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
             }
             for (const row of rows) {
-              const desc = String(row[descCol] || '');
-              if (bfPatterns.some(p => p.test(desc))) {
+              const matched = textCols.some(col => {
+                const text = String(row[col] || '');
+                return bfPatterns.some(p => p.test(text));
+              });
+              if (matched) {
                 const bal = parseNumeric(row[balCol]);
                 if (bal !== 0) {
                   detected = bal;
