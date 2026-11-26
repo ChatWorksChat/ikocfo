@@ -348,68 +348,72 @@ export default function StatementPreview({ parsedData, onConfirm }) {
       const dateColKey = Object.entries(mapping).find(([, t]) => t === 'date')?.[0];
       const feesCol = Object.entries(mapping).find(([, t]) => t === 'fees')?.[0];
 
-      if (balCol && !openingBalance) {
+      if (!openingBalance) {
         let detected = null;
         const obMethod = matchedTemplate?.openingBalanceMethod || 'auto';
         const obPattern = matchedTemplate?.openingBalancePattern || '';
 
-        // (1) Always scan preamble for opening balance keywords
-        const preambleOBPatterns = [
+        const bfKeywords = [
           /opening\s*bal(ance)?/i,
           /balance\s*b\.?\/?f\.?\b/i,
           /brought?\s*f(or)?w/i,
         ];
         if (obPattern) {
-          preambleOBPatterns.unshift(new RegExp(obPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
+          bfKeywords.unshift(new RegExp(obPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
         }
 
+        // Helper: extract the last monetary-looking value from a row's cells
+        const extractAmount = (cells) => {
+          const reversed = [...cells].reverse();
+          for (const cell of reversed) {
+            const cellStr = String(cell || '').trim();
+            // Strip currency codes (e.g., "-KES 12,640,421.05" → "-12,640,421.05")
+            const stripped = cellStr.replace(/\s/g, '').replace(/[A-Za-z]{2,4}/g, '');
+            if (/^-?[\d,]+\.?\d*$/.test(stripped) || /^-?\d[\d,]*(\.\d+)?$/.test(stripped)) {
+              const val = parseNumeric(stripped);
+              if (val !== 0) return val;
+            }
+          }
+          return null;
+        };
+
+        // (1) Scan preamble for opening balance keywords (no balance column needed)
         if (obMethod === 'preamble' || obMethod === 'auto') {
           const preambleRows = rawRows.slice(0, headerRowIdx);
           for (const row of preambleRows) {
             const rowText = row.map(c => String(c || '')).join(' ');
-            if (preambleOBPatterns.some(p => p.test(rowText))) {
-              // Pick the last numeric cell on the row (most likely the balance amount,
-              // avoiding account numbers which typically appear earlier)
-              const cells = [...row].reverse();
-              for (const cell of cells) {
-                const cellStr = String(cell || '').trim();
-                // Strip currency codes (e.g., "-KES 12,640,421.05" → "-12,640,421.05")
-                const stripped = cellStr.replace(/\s/g, '').replace(/[A-Za-z]{2,4}/g, '');
-                // Must look like a monetary value (has digit, optionally with commas/decimals/minus)
-                if (/^-?[\d,]+\.?\d*$/.test(stripped) || /^-?\d[\d,]*(\.\d+)?$/.test(stripped)) {
-                  const val = parseNumeric(stripped);
-                  if (val !== 0) {
-                    detected = val;
-                    break;
-                  }
-                }
-              }
+            if (bfKeywords.some(p => p.test(rowText))) {
+              detected = extractAmount(row);
               if (detected != null) break;
             }
           }
         }
 
-        // (2) Scan data rows for B/F / Opening Balance descriptions
+        // (2) Scan data rows for B/F / Opening Balance descriptions.
         //     Check description, reference, and any other text columns — some banks
         //     put "BALANCE B/F" in what is labelled "Reference" or "Particulars".
+        //     Read balance from the balance column if mapped, otherwise from the row.
         if (detected == null && (obMethod === 'brought_forward' || obMethod === 'auto')) {
           const refCol = Object.entries(mapping).find(([, t]) => t === 'reference')?.[0];
           const textCols = [descCol, refCol].filter(Boolean);
           if (textCols.length > 0) {
-            const bfPatterns = [/brought?\s*f(or)?w/i, /\bb\.?\/?f\.?\b/i, /opening\s*bal/i, /balance\s*b\.?\/?f/i];
-            if (obPattern) {
-              bfPatterns.unshift(new RegExp(obPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
-            }
+            const bfPatterns = [...bfKeywords];
             for (const row of rows) {
               const matched = textCols.some(col => {
                 const text = String(row[col] || '');
                 return bfPatterns.some(p => p.test(text));
               });
               if (matched) {
-                const bal = parseNumeric(row[balCol]);
-                if (bal !== 0) {
-                  detected = bal;
-                  break;
+                if (balCol) {
+                  const bal = parseNumeric(row[balCol]);
+                  if (bal !== 0) { detected = bal; break; }
+                } else {
+                  // No balance column — pick the last numeric value from the row
+                  const vals = Object.entries(mapping)
+                    .filter(([, t]) => !['date', 'valueDate', 'description', 'reference', 'chequeNo', 'transactionCode', 'serialNo', 'ignore'].includes(t))
+                    .map(([col]) => parseNumeric(row[col]))
+                    .filter(v => v !== 0);
+                  if (vals.length > 0) { detected = vals[vals.length - 1]; break; }
                 }
               }
             }
@@ -417,7 +421,7 @@ export default function StatementPreview({ parsedData, onConfirm }) {
         }
 
         // (3) Derive from first dated transaction: opening = balance - credit + debit + charges
-        if (detected == null && (obMethod === 'first_transaction' || obMethod === 'auto') && dateColKey) {
+        if (detected == null && balCol && (obMethod === 'first_transaction' || obMethod === 'auto') && dateColKey) {
           for (const row of rows) {
             if (!parseDate(row[dateColKey])) continue;
             const bal = parseNumeric(row[balCol]);
