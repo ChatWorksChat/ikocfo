@@ -206,6 +206,26 @@ export function calculateDailyInterest({
   // Apply back-valued adjustment to opening balance
   adjustedOpeningBalance += backValuedAdjustment;
 
+  // Step 2b: Build "leaked credits" map for manual-method reconciliation.
+  // A future-valued credit (value date > posting date) appears in the available
+  // balance on its value date but pollutes the PREVIOUS day's interest in a
+  // row-by-row spreadsheet because the maturity fires before the interest formula.
+  const leakedCredits = new Map(); // Map<YYYY-MM-DD, number>
+  for (const tx of parsedTxns) {
+    const vKey = toDateKey(tx.effectiveValueDate);
+    const pKey = toDateKey(tx.postingDate);
+    if (vKey > pKey) {
+      // This credit matures after posting — it leaks into the day before value date
+      const leakDay = toDateKey(addDays(tx.effectiveValueDate, -1));
+      if (leakDay >= toDateKey(pStart) && leakDay <= toDateKey(pEnd)) {
+        const net = tx.credit + tx.feeReversal - tx.returnedAmount - tx.fees;
+        if (net !== 0) {
+          leakedCredits.set(leakDay, (leakedCredits.get(leakDay) || 0) + net);
+        }
+      }
+    }
+  }
+
   // Step 2: Build daily movement map: Map<YYYY-MM-DD, { credits, debits }>
   const dailyMovements = new Map();
 
@@ -226,6 +246,7 @@ export function calculateDailyInterest({
   const dailySchedule = [];
   let runningBalance = adjustedOpeningBalance;
   let totalExpectedInterest = 0;
+  let totalManualInterest = 0;
   let maxODBalance = 0;
   let daysInOverdraft = 0;
   let sumODBalance = 0;
@@ -252,7 +273,14 @@ export function calculateDailyInterest({
     const dayRate = rateOn(currentDate);
     const dailyInterest = odBalance * (dayRate / 100) / daysInYear;
 
+    // Manual-method: OD balance as it would appear in a row-by-row spreadsheet
+    // where next-day credit maturities leak into the current day's balance.
+    const leaked = leakedCredits.get(key) || 0;
+    const manualODBalance = Math.max(0, -(closingBal + leaked));
+    const manualDailyInterest = manualODBalance * (dayRate / 100) / daysInYear;
+
     totalExpectedInterest += dailyInterest;
+    totalManualInterest += manualDailyInterest;
 
     if (odBalance > 0) {
       daysInOverdraft++;
@@ -277,6 +305,8 @@ export function calculateDailyInterest({
       rate: dayRate,
       denominator: daysInYear,
       dailyInterest,
+      manualODBalance,
+      manualDailyInterest,
     });
 
     // Carry forward
@@ -306,6 +336,17 @@ export function calculateDailyInterest({
     status = 'discrepancy';
   }
 
+  // Reconciliation: days where value-date and manual methods differ
+  const reconciliation = dailySchedule
+    .filter(d => Math.abs(d.dailyInterest - d.manualDailyInterest) > 0.005)
+    .map(d => ({
+      date: d.date,
+      valueDateInterest: d.dailyInterest,
+      manualInterest: d.manualDailyInterest,
+      difference: d.dailyInterest - d.manualDailyInterest,
+      leakedAmount: leakedCredits.get(d.date) || 0,
+    }));
+
   return {
     expectedInterest: totalExpectedInterest,
     bankInterestCharged: bankCharged,
@@ -325,5 +366,8 @@ export function calculateDailyInterest({
     backValuedAdjustment,
     totalFees,
     totalChequeReturns,
+    manualMethodInterest: totalManualInterest,
+    manualMethodVariance: totalExpectedInterest - totalManualInterest,
+    reconciliation,
   };
 }

@@ -1,14 +1,66 @@
 // Column auto-detection heuristics for bank statements
+import { parseNumeric } from './formatters.js';
 
+// PATTERNS iteration order matters: each type claims the first matching header,
+// so more-specific types (serialNo, reference, chequeNo, transactionCode) are
+// checked BEFORE the broader types (description, debit, credit) they could
+// otherwise be confused with.  'amount' comes after debit/credit so explicit
+// DR/CR columns get priority over a single signed-amount column.
 const PATTERNS = {
-  date: [/^date$/i, /posting\s*date/i, /trans(action)?\s*date/i, /^dt$/i, /^txn\s*date$/i, /^op\.?\s*date$/i],
-  valueDate: [/^value$/i, /value\s*date/i, /^val\s*date$/i, /^val\.?\s*dt$/i],
-  description: [/^desc/i, /narrative/i, /particulars/i, /details/i, /reference/i, /^narration$/i],
-  debit: [/^debit/i, /^dr$/i, /withdrawal/i, /^debit\s*amount/i, /^amount\s*debit/i],
-  credit: [/^credit$/i, /^cr$/i, /deposit/i, /^credit\s*amount/i, /^amount\s*credit/i],
-  balance: [/balance/i, /running\s*bal/i, /^bal$/i, /closing\s*bal/i],
+  serialNo: [
+    /^s\.?\/?no\.?$/i, /^serial/i, /^#$/, /^no\.?$/i, /^row\s*no/i,
+    /^seq(uence)?/i, /^line\s*no/i, /^sl\.?\s*no/i, /^entry\s*no/i,
+  ],
+  date: [
+    /^date$/i, /posting\s*date/i, /post(ed)?\s*date/i, /trans(action)?\s*date/i,
+    /^dt$/i, /^txn\s*date$/i, /^op\.?\s*date$/i, /^booking\s*date/i,
+    /^entry\s*date/i, /^post(ed)?\s*dt/i,
+  ],
+  valueDate: [
+    /^value$/i, /value\s*date/i, /^val\.?\s*date/i, /^val\.?\s*dt$/i,
+    /^effective\s*date/i, /^val$/i,
+  ],
+  reference: [
+    /^ref\s*\.?\s*no/i, /^reference\s*\.?\s*no/i, /^reference\s*\.?\s*#/i,
+    /^trans(action)?\s*ref/i, /^receipt\s*no/i, /^voucher/i,
+    /^doc(ument)?\s*\.?\s*no/i, /^slip\s*no/i, /^reference$/i, /^ref$/i,
+  ],
+  chequeNo: [
+    /^che?que?\s*\.?\s*no/i, /^chq/i, /^instrument/i, /^instr\s*\.?\s*no/i,
+    /^cheque$/i,
+  ],
+  transactionCode: [
+    /^(txn?|transaction)\s*(type|code)/i, /^type$/i, /^code$/i,
+    /^dr[\s/]*cr$/i, /^(debit|credit)\s*ind/i, /^channel$/i,
+  ],
+  description: [
+    /^desc/i, /narrative/i, /particulars/i, /details/i, /^narration$/i,
+    /^payment\s*details/i, /^beneficiary/i, /^payee/i,
+  ],
+  debit: [
+    /^debit/i, /^dr$/i, /^dr\s+amount/i, /^amount\s*\(?dr\)?/i,
+    /^dr\.?\s*amt/i, /withdrawal/i, /^debit\s*amount/i, /^amount\s*debit/i,
+    /^money\s*out/i, /^payments?$/i,
+  ],
+  credit: [
+    /^credits?$/i, /^cr$/i, /^cr\s+amount/i, /^amount\s*\(?cr\)?/i,
+    /^cr\.?\s*amt/i, /deposits?/i, /^credit\s*amount/i, /^amount\s*credit/i,
+    /^money\s*in/i, /^receipts?$/i,
+  ],
+  amount: [
+    /^amount$/i, /^(txn?|transaction)\s*amount/i, /^amt$/i,
+    /^amount\s*\([A-Z]{2,4}\)$/i,
+  ],
+  balance: [
+    /balance/i, /running\s*bal/i, /^bal$/i, /closing\s*bal/i,
+    /^book\s*bal/i, /^available\s*bal/i, /^ledger\s*bal/i,
+    /^clear(ed)?\s*bal/i,
+  ],
   interest: [/interest/i, /^int\s*charged/i, /int\.\s*charged/i],
-  fees: [/^fee/i, /^charge/i, /commission/i, /ledger\s*fee/i, /service\s*charge/i],
+  fees: [
+    /^fees?$/i, /^charges?$/i, /commission/i, /ledger\s*fee/i,
+    /service\s*charge/i, /^bank\s*charge/i, /^excise/i,
+  ],
 };
 
 export function autoDetectColumns(headers) {
@@ -42,10 +94,24 @@ export function autoDetectColumns(headers) {
 }
 
 export function applyMapping(rows, columnMapping) {
+  // Informational-only types — pass through but don't affect calculation
+  const INFO_TYPES = new Set(['serialNo', 'reference', 'chequeNo', 'transactionCode']);
+
   return rows.map(row => {
     const mapped = {};
     for (const [originalCol, type] of Object.entries(columnMapping)) {
-      if (type === 'ignore') continue;
+      if (type === 'ignore' || INFO_TYPES.has(type)) continue;
+      if (type === 'amount') {
+        // Single signed-amount column: negative = debit, positive = credit.
+        // Only populate if explicit debit/credit columns are not already mapped.
+        const val = parseNumeric(row[originalCol]);
+        if (val < 0 && !mapped.debit) {
+          mapped.debit = String(Math.abs(val));
+        } else if (val > 0 && !mapped.credit) {
+          mapped.credit = String(val);
+        }
+        continue;
+      }
       mapped[type] = row[originalCol];
     }
     return mapped;

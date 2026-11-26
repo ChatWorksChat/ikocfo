@@ -63,6 +63,17 @@ test('Statement that also holds the previous month-end interest row only counts 
   assert.equal(detectBankInterestCharged(junEndToJul, '2026-07-01', '2026-07-31'), 62635.26);
 });
 
+test('July: manual method shows the spreadsheet timing variance', () => {
+  const r = run('2026-07-01', '2026-07-31', 13.5);
+  assert.equal(cents(r.manualMethodInterest), 61945.19);
+  assert.equal(cents(r.manualMethodVariance), 690.07);
+  assert.equal(r.reconciliation.length, 9);
+  // The 3 largest contributors are Jul 28, Jul 16, Jul 19 (cheque clearing delays)
+  assert.ok(r.reconciliation.some(d => d.date === '2026-07-16'));
+  assert.ok(r.reconciliation.some(d => d.date === '2026-07-19'));
+  assert.ok(r.reconciliation.some(d => d.date === '2026-07-28'));
+});
+
 test('August and September reproduce the bank charge to the cent', () => {
   assert.equal(cents(run('2026-08-01', '2026-08-31', 13.5).expectedInterest), 160249.01);
   assert.equal(cents(run('2026-09-01', '2026-09-30', 13.5).expectedInterest), 176573.47);

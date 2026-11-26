@@ -22,6 +22,9 @@ function downloadAuditExcel(di, currency) {
     'Rate %': day.odBalance > 0 ? day.rate : '',
     'Denom': day.odBalance > 0 ? day.denominator : '',
     'Daily Interest': day.odBalance > 0 ? day.dailyInterest : 0,
+    'Manual Int.': day.odBalance > 0 ? day.manualDailyInterest : 0,
+    'Diff': Math.abs(day.dailyInterest - day.manualDailyInterest) > 0.005
+      ? day.dailyInterest - day.manualDailyInterest : 0,
   }));
   rows.push({
     'Value Date': 'TOTALS',
@@ -35,6 +38,8 @@ function downloadAuditExcel(di, currency) {
     'Rate %': '',
     'Denom': '',
     'Daily Interest': di.expectedInterest,
+    'Manual Int.': di.manualMethodInterest || 0,
+    'Diff': di.manualMethodVariance || 0,
   });
 
   const summaryRows = [
@@ -55,7 +60,7 @@ function downloadAuditExcel(di, currency) {
   wsSchedule['!cols'] = [
     { wch: 12 }, { wch: 16 }, { wch: 14 }, { wch: 14 },
     { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 14 },
-    { wch: 8 }, { wch: 6 }, { wch: 14 },
+    { wch: 8 }, { wch: 6 }, { wch: 14 }, { wch: 14 }, { wch: 12 },
   ];
   XLSX.utils.book_append_sheet(wb, wsSchedule, 'Daily Audit Schedule');
 
@@ -331,6 +336,53 @@ function DailyInterestView({
         </div>
       </div>
 
+      {/* Reconciliation: Manual-method variance */}
+      {di.reconciliation?.length > 0 && (
+        <div className="glass-card" style={{ padding: '24px', marginBottom: '24px', borderLeft: '4px solid #f39c12' }}>
+          <h3 style={{ marginBottom: '8px' }}>Reconciliation: Value-Date vs Manual Method</h3>
+          <p style={{ color: 'var(--color-text-muted)', fontSize: 'var(--font-size-sm)', marginBottom: '16px' }}>
+            The calculator uses value dates (matching the bank). Manual spreadsheets often
+            include next-day credit maturities in the current day&apos;s balance, understating interest
+            by {formatCurrency(di.manualMethodVariance, currency)}.
+          </p>
+          <div className="table-wrapper">
+            <table style={{ fontSize: 'var(--font-size-xs)', whiteSpace: 'nowrap' }}>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th style={{ textAlign: 'right' }}>Value-Date Interest</th>
+                  <th style={{ textAlign: 'right' }}>Manual Interest</th>
+                  <th style={{ textAlign: 'right' }}>Difference</th>
+                  <th style={{ textAlign: 'right' }}>Leaked Credit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {di.reconciliation.map(r => (
+                  <tr key={r.date}>
+                    <td style={{ fontFamily: 'monospace' }}>{r.date}</td>
+                    <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatCurrency(r.valueDateInterest, currency)}</td>
+                    <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatCurrency(r.manualInterest, currency)}</td>
+                    <td style={{ textAlign: 'right', fontFamily: 'monospace', color: '#e74c3c', fontWeight: 600 }}>{formatCurrency(r.difference, currency)}</td>
+                    <td style={{ textAlign: 'right', fontFamily: 'monospace', color: '#f39c12' }}>{formatCurrency(r.leakedAmount, currency)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr style={{ borderTop: '2px solid var(--color-border)', fontWeight: 700 }}>
+                  <td>Total</td>
+                  <td></td>
+                  <td></td>
+                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: '#e74c3c' }}>
+                    {formatCurrency(di.manualMethodVariance, currency)}
+                  </td>
+                  <td></td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* Workings section */}
       {showWorkings && (
       <div className="glass-card" style={{ padding: '24px', marginBottom: '24px' }}>
@@ -506,6 +558,8 @@ function DailyInterestView({
                   <th style={{ textAlign: 'right' }}>Rate %</th>
                   <th style={{ textAlign: 'right' }}>Denom</th>
                   <th style={{ textAlign: 'right' }}>Daily Interest</th>
+                  <th style={{ textAlign: 'right' }}>Manual Int.</th>
+                  <th style={{ textAlign: 'right' }}>Diff</th>
                 </tr>
               </thead>
               <tbody>
@@ -542,6 +596,15 @@ function DailyInterestView({
                       <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: hasOD ? 600 : 400 }}>
                         {hasOD ? formatCurrency(day.dailyInterest, currency) : '--'}
                       </td>
+                      <td style={{ textAlign: 'right', fontFamily: 'monospace',
+                        color: Math.abs(day.dailyInterest - day.manualDailyInterest) > 0.005 ? '#f39c12' : undefined }}>
+                        {hasOD ? formatCurrency(day.manualDailyInterest, currency) : '--'}
+                      </td>
+                      <td style={{ textAlign: 'right', fontFamily: 'monospace',
+                        color: Math.abs(day.dailyInterest - day.manualDailyInterest) > 0.005 ? '#e74c3c' : undefined }}>
+                        {hasOD && Math.abs(day.dailyInterest - day.manualDailyInterest) > 0.005
+                          ? formatCurrency(day.dailyInterest - day.manualDailyInterest, currency) : '--'}
+                      </td>
                     </tr>
                   );
                 })}
@@ -565,6 +628,12 @@ function DailyInterestView({
                   <td></td>
                   <td style={{ textAlign: 'right', fontFamily: 'monospace', color: 'var(--color-primary)' }}>
                     {formatCurrency(di.expectedInterest, currency)}
+                  </td>
+                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: '#f39c12' }}>
+                    {formatCurrency(di.manualMethodInterest, currency)}
+                  </td>
+                  <td style={{ textAlign: 'right', fontFamily: 'monospace', color: '#e74c3c' }}>
+                    {di.manualMethodVariance > 0.005 ? formatCurrency(di.manualMethodVariance, currency) : '--'}
                   </td>
                 </tr>
               </tfoot>

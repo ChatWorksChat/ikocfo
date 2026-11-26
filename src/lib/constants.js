@@ -77,9 +77,14 @@ export const COLUMN_TYPES = [
   { key: 'description', label: 'Description' },
   { key: 'debit', label: 'Debit' },
   { key: 'credit', label: 'Credit' },
+  { key: 'amount', label: 'Amount (+/-)' },
   { key: 'balance', label: 'Balance' },
   { key: 'interest', label: 'Interest' },
   { key: 'fees', label: 'Fees' },
+  { key: 'reference', label: 'Reference No.' },
+  { key: 'chequeNo', label: 'Cheque / Instrument No.' },
+  { key: 'transactionCode', label: 'Transaction Code' },
+  { key: 'serialNo', label: 'Serial No.' },
   { key: 'ignore', label: 'Ignore' },
 ];
 

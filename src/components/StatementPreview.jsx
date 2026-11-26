@@ -29,6 +29,10 @@ export default function StatementPreview({ parsedData, onConfirm }) {
   const [autoDetectedBalance, setAutoDetectedBalance] = useState(false);
   const [balanceWarning, setBalanceWarning] = useState('');
 
+  // Multi-month support: when statement spans multiple months, let user pick which month
+  const [availableMonths, setAvailableMonths] = useState([]);
+  const [selectedMonth, setSelectedMonth] = useState('');
+
   // Apply template-based transformations to raw rows:
   // - Reverse rows for reverse_chronological templates
   // - Filter out multiPageRepeatRow duplicates
@@ -238,6 +242,37 @@ export default function StatementPreview({ parsedData, onConfirm }) {
         }
       }
 
+      // Check if detected range spans multiple calendar months
+      if (detectedStart && detectedEnd) {
+        const months = [];
+        const cursor = new Date(detectedStart.getFullYear(), detectedStart.getMonth(), 1);
+        const endMonth = new Date(detectedEnd.getFullYear(), detectedEnd.getMonth(), 1);
+        while (cursor <= endMonth) {
+          months.push(`${cursor.getFullYear()}-${String(cursor.getMonth() + 1).padStart(2, '0')}`);
+          cursor.setMonth(cursor.getMonth() + 1);
+        }
+
+        if (months.length > 1 && !periodStart && !periodEnd) {
+          setAvailableMonths(months);
+          // Default to last complete month in the range
+          const lastDayOfEndMonth = new Date(detectedEnd.getFullYear(), detectedEnd.getMonth() + 1, 0).getDate();
+          const endMonthIsComplete = detectedEnd.getDate() >= lastDayOfEndMonth - 1;
+          const defaultMonth = endMonthIsComplete ? months[months.length - 1] : months[months.length - 2] || months[months.length - 1];
+          setSelectedMonth(defaultMonth);
+
+          // Narrow period to the default month
+          const [y, m] = defaultMonth.split('-').map(Number);
+          const monthStart = `${y}-${String(m).padStart(2, '0')}-01`;
+          const lastDay = new Date(y, m, 0).getDate();
+          const monthEnd = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+          detectedStart = parseDate(monthStart);
+          detectedEnd = parseDate(monthEnd);
+        } else if (months.length <= 1) {
+          setAvailableMonths([]);
+          setSelectedMonth('');
+        }
+      }
+
       if (detectedStart && !periodStart) setPeriodStart(fmt(detectedStart));
       if (detectedEnd && !periodEnd) setPeriodEnd(fmt(detectedEnd));
       if (!effectiveStart) effectiveStart = detectedStart;
@@ -398,6 +433,34 @@ export default function StatementPreview({ parsedData, onConfirm }) {
       // Silently ignore detection errors
     }
   }, [columnMapping, rows, matchedTemplate]);
+
+  function handleMonthChange(monthKey) {
+    setSelectedMonth(monthKey);
+    const [y, m] = monthKey.split('-').map(Number);
+    const start = `${y}-${String(m).padStart(2, '0')}-01`;
+    const lastDay = new Date(y, m, 0).getDate();
+    const end = `${y}-${String(m).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    setPeriodStart(start);
+    setPeriodEnd(end);
+
+    // Re-detect bank interest charged for the new period
+    try {
+      const mapped = applyMapping(rows, columnMapping);
+      const classified = matchedTemplate
+        ? classifyWithTemplate(mapped, matchedTemplate)
+        : classifyTransactions(mapped);
+      const interest = detectBankInterestCharged(classified, start, end);
+      if (interest > 0) {
+        setBankInterestCharged(String(interest.toFixed(2)));
+        setAutoDetectedInterest(true);
+      } else {
+        setBankInterestCharged('');
+        setAutoDetectedInterest(false);
+      }
+    } catch {
+      // ignore classification errors
+    }
+  }
 
   function handleMappingChange(header, type) {
     setColumnMapping(prev => ({ ...prev, [header]: type }));
@@ -631,6 +694,10 @@ export default function StatementPreview({ parsedData, onConfirm }) {
                   : mapped === 'valueDate' ? '#8458a3'
                   : mapped === 'interest' ? '#e67e22'
                   : mapped === 'fees' ? '#e67e22'
+                  : mapped === 'reference' ? '#95a5a6'
+                  : mapped === 'chequeNo' ? '#95a5a6'
+                  : mapped === 'transactionCode' ? '#95a5a6'
+                  : mapped === 'serialNo' ? '#95a5a6'
                   : 'transparent';
                 return (
                   <th key={idx} style={{
@@ -776,6 +843,37 @@ export default function StatementPreview({ parsedData, onConfirm }) {
         <p style={{ color: 'var(--color-text-muted)', fontSize: 'var(--font-size-xs)', marginBottom: '16px' }}>
           Required for daily interest reconstruction. Period dates are auto-detected from the statement.
         </p>
+
+        {availableMonths.length > 1 && (
+          <div style={{
+            padding: '12px 16px', marginBottom: '16px',
+            background: 'rgba(230, 126, 34, 0.08)',
+            borderRadius: 'var(--radius-sm)',
+            border: '1px solid rgba(230, 126, 34, 0.25)',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: 'var(--font-size-sm)', fontWeight: 600, color: '#e67e22' }}>
+                Multi-month statement detected
+              </span>
+              <select
+                className="form-input"
+                style={{ width: 'auto', minWidth: '160px' }}
+                value={selectedMonth}
+                onChange={e => handleMonthChange(e.target.value)}
+              >
+                {availableMonths.map(m => {
+                  const [y, mo] = m.split('-');
+                  const label = new Date(Number(y), Number(mo) - 1).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+                  return <option key={m} value={m}>{label}</option>;
+                })}
+              </select>
+            </div>
+            <p style={{ fontSize: 'var(--font-size-xs)', color: 'var(--color-text-muted)', marginTop: '6px', marginBottom: 0 }}>
+              This statement spans {availableMonths.length} months. Select which month to analyse.
+              The opening balance will be automatically adjusted for transactions before the selected period.
+            </p>
+          </div>
+        )}
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '16px' }}>
           <div className="form-group">
