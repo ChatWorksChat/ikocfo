@@ -357,6 +357,8 @@ export default function StatementPreview({ parsedData, onConfirm }) {
           /opening\s*bal(ance)?/i,
           /balance\s*b\.?\/?f\.?\b/i,
           /brought?\s*f(or)?w/i,
+          /balance\s*(as\s*)?(at\s*)?close/i,
+          /closing\s*bal(ance)?/i,
         ];
         if (obPattern) {
           bfKeywords.unshift(new RegExp(obPattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'));
@@ -390,12 +392,13 @@ export default function StatementPreview({ parsedData, onConfirm }) {
         }
 
         // (2) Scan data rows for B/F / Opening Balance descriptions.
-        //     Check description, reference, and any other text columns — some banks
-        //     put "BALANCE B/F" in what is labelled "Reference" or "Particulars".
+        //     Check ALL text-like columns — different banks put the B/F label in
+        //     description, reference, transaction type, or other columns.
         //     Read balance from the balance column if mapped, otherwise from the row.
         if (detected == null && (obMethod === 'brought_forward' || obMethod === 'auto')) {
           const refCol = Object.entries(mapping).find(([, t]) => t === 'reference')?.[0];
-          const textCols = [descCol, refCol].filter(Boolean);
+          const txnTypeCol = Object.entries(mapping).find(([, t]) => t === 'transactionCode')?.[0];
+          const textCols = [descCol, refCol, txnTypeCol].filter(Boolean);
           if (textCols.length > 0) {
             const bfPatterns = [...bfKeywords];
             for (const row of rows) {
