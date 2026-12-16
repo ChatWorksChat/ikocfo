@@ -69,6 +69,7 @@ export const STORAGE_KEYS = {
   users: 'ikocfo_users',
   session: 'ikocfo_session',
   history: 'ikocfo_history',
+  usage: 'ikocfo_usage',
 };
 
 export const COLUMN_TYPES = [

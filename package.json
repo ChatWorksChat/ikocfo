@@ -8,7 +8,8 @@
     "build": "vite build",
     "lint": "oxlint",
     "test": "node --test \"tests/unit/*.test.mjs\"",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "check:legal": "node scripts/check-legal.mjs"
   },
   "dependencies": {
     "@simplewebauthn/browser": "^14.0.0",

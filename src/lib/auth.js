@@ -29,7 +29,7 @@ async function apiPut(path, body) {
   return res.json();
 }
 
-export async function register({ email, password, firstName, lastName, accountType, companyName, companyAddress, position, phoneNumber, industryDomain, companySize, geographicArea }) {
+export async function register({ email, password, firstName, lastName, accountType, companyName, companyAddress, position, phoneNumber, industryDomain, companySize, geographicArea, acceptTerms, consentTransfer, marketingOptIn, termsVersion, privacyVersion }) {
   try {
     const data = await apiCall('/auth/register', {
       email, password, firstName, lastName, accountType,
@@ -38,6 +38,8 @@ export async function register({ email, password, firstName, lastName, accountTy
       industryDomain: industryDomain || undefined,
       companySize: companySize || undefined,
       geographicArea: geographicArea || undefined,
+      acceptTerms, consentTransfer, marketingOptIn,
+      termsVersion, privacyVersion,
     });
     if (data.error) {
       return { success: false, error: data.error };
@@ -106,6 +108,16 @@ export async function login(email, password) {
     if (data.mfaRequired) {
       return { success: false, mfaRequired: true, mfaToken: data.mfaToken, methods: data.methods };
     }
+    // Consent required — don't set session yet
+    if (data.consentRequired) {
+      return {
+        success: false,
+        consentRequired: true,
+        consentToken: data.consentToken,
+        firstConsent: !!data.firstConsent,
+        marketingOptIn: !!data.marketingOptIn,
+      };
+    }
     setSession(data.user);
     return { success: true, user: data.user, mfaSetupRequired: !!data.mfaSetupRequired };
   } catch {
@@ -118,6 +130,16 @@ export async function verifyMfa(mfaToken, code, method = 'totp') {
     const data = await apiCall('/auth/mfa/verify', { mfaToken, code, method });
     if (data.error) {
       return { success: false, error: data.error };
+    }
+    // Consent required after MFA
+    if (data.consentRequired) {
+      return {
+        success: false,
+        consentRequired: true,
+        consentToken: data.consentToken,
+        firstConsent: !!data.firstConsent,
+        marketingOptIn: !!data.marketingOptIn,
+      };
     }
     setSession(data.user);
     return { success: true, user: data.user };
@@ -227,6 +249,16 @@ export async function verifyWebAuthnAuth(mfaToken, credential) {
   try {
     const data = await apiCall('/auth/mfa/webauthn/auth-verify', { mfaToken, credential });
     if (data.error) return { success: false, error: data.error };
+    // Consent required after WebAuthn
+    if (data.consentRequired) {
+      return {
+        success: false,
+        consentRequired: true,
+        consentToken: data.consentToken,
+        firstConsent: !!data.firstConsent,
+        marketingOptIn: !!data.marketingOptIn,
+      };
+    }
     setSession(data.user);
     return { success: true, user: data.user };
   } catch {
@@ -442,12 +474,23 @@ export async function deleteBankTemplate(slug) {
   }
 }
 
-export async function acceptInvite(token, password) {
+export async function acceptInvite(token, password, consentFields) {
   try {
-    const data = await apiCall('/auth/accept-invite', { token, password });
+    const data = await apiCall('/auth/accept-invite', { token, password, ...consentFields });
     if (data.error) return { success: false, error: data.error };
     setSession(data.user);
     return { success: true, user: data.user, mfaSetupRequired: !!data.mfaSetupRequired };
+  } catch {
+    return { success: false, error: 'Unable to connect to server.' };
+  }
+}
+
+export async function submitConsent(consentToken, consentPayload) {
+  try {
+    const data = await apiCall('/auth/consent', { consentToken, ...consentPayload });
+    if (data.error) return { success: false, error: data.error };
+    setSession(data.user);
+    return { success: true, user: data.user };
   } catch {
     return { success: false, error: 'Unable to connect to server.' };
   }

@@ -36,6 +36,18 @@ export default function LoginPage() {
       return;
     }
 
+    if (result.consentRequired) {
+      navigate('/consent', {
+        state: {
+          consentToken: result.consentToken,
+          firstConsent: result.firstConsent,
+          marketingOptIn: result.marketingOptIn,
+        },
+        replace: true,
+      });
+      return;
+    }
+
     if (result.success) {
       if (result.mfaSetupRequired) {
         navigate('/mfa/setup', { replace: true });

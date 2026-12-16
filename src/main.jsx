@@ -18,6 +18,9 @@ import AcceptInvitePage from './pages/AcceptInvitePage.jsx';
 import ForgotPasswordPage from './pages/ForgotPasswordPage.jsx';
 import ResetPasswordPage from './pages/ResetPasswordPage.jsx';
 import NotFoundPage from './pages/NotFoundPage.jsx';
+import LegalPage from './pages/LegalPage.jsx';
+import ConsentPage from './pages/ConsentPage.jsx';
+import PrivacySettingsPage from './pages/PrivacySettingsPage.jsx';
 import ProtectedRoute from './components/ProtectedRoute.jsx';
 import AdminRoute from './components/AdminRoute.jsx';
 
@@ -36,6 +39,11 @@ createRoot(document.getElementById('root')).render(
           <Route path="settings/security" element={<ProtectedRoute><MfaSettingsPage /></ProtectedRoute>} />
           <Route path="invite/accept" element={<AcceptInvitePage />} />
           <Route path="verify" element={<VerifyEmailPage />} />
+          <Route path="consent" element={<ConsentPage />} />
+          <Route path="terms" element={<LegalPage />} />
+          <Route path="privacy" element={<LegalPage />} />
+          <Route path="refunds" element={<LegalPage />} />
+          <Route path="settings/privacy" element={<ProtectedRoute><PrivacySettingsPage /></ProtectedRoute>} />
           <Route path="pricing" element={<PricingPage />} />
           <Route
             path="dashboard"

@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import ConsentFields from './ConsentFields.jsx';
+import { validateConsent, buildConsentPayload, CORPORATE_AUTHORISED_LABEL, CORPORATE_AUTHORISED_ERROR, PHONE_HINT } from '../lib/consent.js';
 
 export default function RegistrationForm({ onSubmit, error, loading }) {
   const [accountType, setAccountType] = useState('individual');
@@ -16,7 +18,13 @@ export default function RegistrationForm({ onSubmit, error, loading }) {
     geographicArea: '',
     authorized: false,
   });
+  const [consent, setConsent] = useState({
+    acceptTerms: false,
+    consentTransfer: false,
+    marketingOptIn: false,
+  });
   const [errors, setErrors] = useState({});
+  const [consentErrors, setConsentErrors] = useState({});
 
   function handleChange(e) {
     const { name, value, type, checked } = e.target;
@@ -37,7 +45,7 @@ export default function RegistrationForm({ onSubmit, error, loading }) {
       if (!form.industryDomain) errs.industryDomain = 'Industry domain is required.';
       if (!form.companySize) errs.companySize = 'Company size is required.';
       if (!form.geographicArea.trim()) errs.geographicArea = 'Geographic area is required.';
-      if (!form.authorized) errs.authorized = 'Authorization is required.';
+      if (!form.authorized) errs.authorized = CORPORATE_AUTHORISED_ERROR;
     }
 
     if (!form.email.trim()) {
@@ -58,14 +66,22 @@ export default function RegistrationForm({ onSubmit, error, loading }) {
       errs.password = 'Password must contain at least one number.';
     }
 
+    // Consent validation
+    const cErrs = validateConsent(consent, {
+      isCorporate: accountType === 'corporate',
+      authorized: form.authorized,
+    });
+
     setErrors(errs);
-    return Object.keys(errs).length === 0;
+    setConsentErrors(cErrs);
+    return Object.keys(errs).length === 0 && Object.keys(cErrs).length === 0;
   }
 
   function handleSubmit(e) {
     e.preventDefault();
     if (!validate()) return;
-    onSubmit({ ...form, accountType });
+    const payload = buildConsentPayload(consent);
+    onSubmit({ ...form, accountType, ...payload });
   }
 
   return (
@@ -293,7 +309,7 @@ export default function RegistrationForm({ onSubmit, error, loading }) {
           placeholder="+254712345678"
         />
         <div style={{ fontSize: 'var(--font-size-sm)', color: 'var(--color-text-light)', marginTop: '4px' }}>
-          For SMS verification codes. Include country code (e.g. +254).
+          {PHONE_HINT}
         </div>
         {errors.phoneNumber && <div className="form-error">{errors.phoneNumber}</div>}
       </div>
@@ -308,11 +324,20 @@ export default function RegistrationForm({ onSubmit, error, loading }) {
             onChange={handleChange}
           />
           <label htmlFor="authorized">
-            I am authorized to act on behalf of this company for financial analysis purposes.
+            {CORPORATE_AUTHORISED_LABEL}
           </label>
-          {errors.authorized && <div className="form-error">{errors.authorized}</div>}
+          {(errors.authorized || consentErrors.authorized) && (
+            <div className="form-error">{errors.authorized || consentErrors.authorized}</div>
+          )}
         </div>
       )}
+
+      <ConsentFields
+        values={consent}
+        onChange={setConsent}
+        errors={consentErrors}
+        isCorporate={accountType === 'corporate'}
+      />
 
       <button type="submit" className="btn btn-primary btn-lg" disabled={loading}>
         {loading ? 'Creating Account...' : 'Create Account'}

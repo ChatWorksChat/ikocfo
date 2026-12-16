@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { acceptInvite } from '../lib/auth.js';
+import ConsentFields from '../components/ConsentFields.jsx';
+import { validateConsent, buildConsentPayload } from '../lib/consent.js';
 
 export default function AcceptInvitePage() {
   const navigate = useNavigate();
@@ -11,6 +13,12 @@ export default function AcceptInvitePage() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [consent, setConsent] = useState({
+    acceptTerms: false,
+    consentTransfer: false,
+    marketingOptIn: false,
+  });
+  const [consentErrors, setConsentErrors] = useState({});
 
   // Password strength indicators
   const hasMinLength = password.length >= 8;
@@ -47,8 +55,16 @@ export default function AcceptInvitePage() {
       return;
     }
 
+    const cErrs = validateConsent(consent);
+    if (Object.keys(cErrs).length > 0) {
+      setConsentErrors(cErrs);
+      return;
+    }
+    setConsentErrors({});
+
     setLoading(true);
-    const result = await acceptInvite(token, password);
+    const consentPayload = buildConsentPayload(consent);
+    const result = await acceptInvite(token, password, consentPayload);
     setLoading(false);
 
     if (result.success) {
@@ -117,6 +133,17 @@ export default function AcceptInvitePage() {
               placeholder="Confirm your password"
             />
           </div>
+
+          <div style={{ marginTop: 16, marginBottom: 8, fontSize: 'var(--font-size-sm)', color: 'var(--color-text-light)' }}>
+            An IKO CFO administrator created this invitation using your name, email address and company.
+            If you do not accept, these details are deleted 30 days after the invitation was sent.
+          </div>
+
+          <ConsentFields
+            values={consent}
+            onChange={setConsent}
+            errors={consentErrors}
+          />
 
           <button type="submit" className="btn btn-primary btn-lg" disabled={loading || !isStrong}>
             {loading ? 'Setting up...' : 'Create Account'}

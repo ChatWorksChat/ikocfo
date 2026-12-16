@@ -319,6 +319,12 @@ def hash_recovery_code(code):
     return hashlib.sha256(code.upper().strip().encode('utf-8')).hexdigest()
 
 
+# --- Consent Version Constants ---
+
+TERMS_VERSION = '1.0'
+PRIVACY_VERSION = '1.0'
+
+
 # --- MFA Token Helpers ---
 
 MFA_TOKEN_SECRET = (PASSWORD_SALT + '-mfa-token').encode('utf-8')
@@ -406,6 +412,11 @@ def handle_register(body):
     if phone_number and not re.match(r'^\+\d{10,15}$', phone_number):
         return response(400, {'error': 'Phone number must be in E.164 format (e.g. +254712345678).'})
 
+    # Validate consent
+    consent_error = validate_consent_body(body)
+    if consent_error:
+        return response(400, {'error': consent_error})
+
     # Check if user exists
     try:
         existing = table.get_item(Key={'email': email})
@@ -417,6 +428,15 @@ def handle_register(body):
     code = generate_code()
     expires = int(time.time()) + 1800  # 30 minutes
 
+    marketing = bool(body.get('marketingOptIn', False))
+    consent_now = now_iso()
+    consent_entry = {
+        'termsVersion': TERMS_VERSION,
+        'privacyVersion': PRIVACY_VERSION,
+        'at': consent_now,
+        'source': 'register',
+        'marketingOptIn': marketing,
+    }
     item = {
         'email': email,
         'password_hash': hash_password(password),
@@ -432,8 +452,16 @@ def handle_register(body):
         'codeExpiresAt': expires,
         'role': 'user',
         'status': 'active',
-        'createdAt': now_iso(),
+        'createdAt': consent_now,
         'lastLoginAt': None,
+        'termsVersion': TERMS_VERSION,
+        'termsAcceptedAt': consent_now,
+        'privacyVersion': PRIVACY_VERSION,
+        'transferConsentAt': consent_now,
+        'marketingOptIn': marketing,
+        'marketingOptInAt': consent_now,
+        'consentSource': 'register',
+        'consentHistory': [consent_entry],
     }
     if phone_number:
         item['phone_number'] = phone_number
@@ -482,6 +510,9 @@ def handle_verify(body):
         ExpressionAttributeValues={':v': True, ':n': None},
     )
 
+    # Send agreement confirmation email
+    send_agreement_email(email, user.get('firstName', ''))
+
     return response(200, {'message': 'Email verified successfully.'})
 
 
@@ -504,6 +535,9 @@ def build_user_data(user):
         'createdAt': user.get('createdAt', ''),
         'mfaEnabled': has_totp or has_webauthn,
         'showWorkings': bool(user.get('showWorkings', False)),
+        'termsVersion': user.get('termsVersion', ''),
+        'privacyVersion': user.get('privacyVersion', ''),
+        'marketingOptIn': bool(user.get('marketingOptIn', False)),
     }
 
 
@@ -550,6 +584,17 @@ def handle_login(body):
             'mfaRequired': True,
             'mfaToken': mfa_token,
             'methods': methods,
+        })
+
+    # Check consent before completing login
+    if not consent_is_current(user):
+        consent_token = create_consent_token(email)
+        first_consent = not user.get('termsVersion')
+        return response(200, {
+            'consentRequired': True,
+            'consentToken': consent_token,
+            'firstConsent': first_consent,
+            'marketingOptIn': bool(user.get('marketingOptIn', False)),
         })
 
     # Update last login
@@ -927,6 +972,17 @@ def handle_mfa_verify(body):
             ExpressionAttributeValues={':t': now_iso()},
         )
 
+    # Check consent after MFA
+    if not consent_is_current(user):
+        consent_token = create_consent_token(email)
+        first_consent = not user.get('termsVersion')
+        return response(200, {
+            'consentRequired': True,
+            'consentToken': consent_token,
+            'firstConsent': first_consent,
+            'marketingOptIn': bool(user.get('marketingOptIn', False)),
+        })
+
     return response(200, {'user': build_user_data(user)})
 
 
@@ -1270,6 +1326,17 @@ def handle_webauthn_auth_verify(body):
         ExpressionAttributeValues={':wc': stored_creds, ':n': None, ':t': now_iso()},
     )
 
+    # Check consent after WebAuthn
+    if not consent_is_current(user):
+        consent_token = create_consent_token(email)
+        first_consent = not user.get('termsVersion')
+        return response(200, {
+            'consentRequired': True,
+            'consentToken': consent_token,
+            'firstConsent': first_consent,
+            'marketingOptIn': bool(user.get('marketingOptIn', False)),
+        })
+
     return response(200, {'user': build_user_data(user)})
 
 
@@ -1339,6 +1406,130 @@ def verify_invite_token(token):
     if not hmac.compare_digest(sig, expected):
         return None
     return email
+
+
+# --- Consent Token Helpers ---
+
+CONSENT_TOKEN_SECRET = (PASSWORD_SALT + '-consent-token').encode('utf-8')
+
+
+def create_consent_token(email):
+    """Create an HMAC-signed consent token valid for 10 minutes."""
+    expiry = int(time.time()) + 600
+    payload = f'{email}:{expiry}'
+    sig = hmac.new(CONSENT_TOKEN_SECRET, payload.encode('utf-8'), hashlib.sha256).hexdigest()
+    return f'{payload}:{sig}'
+
+
+def verify_consent_token(token):
+    """Verify consent token, return email if valid, None otherwise."""
+    if not token:
+        return None
+    parts = token.rsplit(':', 2)
+    if len(parts) != 3:
+        return None
+    email, expiry_str, sig = parts
+    try:
+        if int(time.time()) > int(expiry_str):
+            return None
+    except ValueError:
+        return None
+    expected = hmac.new(CONSENT_TOKEN_SECRET, f'{email}:{expiry_str}'.encode('utf-8'), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    return email
+
+
+# --- Consent Helpers ---
+
+def validate_consent_body(body):
+    """Validate consent fields in request body. Returns error string or None."""
+    if not body.get('acceptTerms'):
+        return 'You need to agree to the Terms and Conditions to create an account.'
+    if not body.get('consentTransfer'):
+        return 'We host accounts outside Kenya and need your consent to do that. Without it we cannot create an account.'
+    return None
+
+
+def consent_is_current(user):
+    """Check if user's recorded consent versions match current versions."""
+    t = user.get('termsVersion', '')
+    p = user.get('privacyVersion', '')
+    if not t or not p:
+        return False
+    try:
+        t_major = int(t.split('.')[0])
+        p_major = int(p.split('.')[0])
+        ct_major = int(TERMS_VERSION.split('.')[0])
+        cp_major = int(PRIVACY_VERSION.split('.')[0])
+        return t_major >= ct_major and p_major >= cp_major
+    except (ValueError, IndexError):
+        return False
+
+
+def write_consent(email, source, body):
+    """Write consent fields to user item and append to consentHistory."""
+    now = now_iso()
+    marketing = bool(body.get('marketingOptIn', False))
+
+    history_entry = {
+        'termsVersion': TERMS_VERSION,
+        'privacyVersion': PRIVACY_VERSION,
+        'at': now,
+        'source': source,
+        'marketingOptIn': marketing,
+    }
+
+    table.update_item(
+        Key={'email': email},
+        UpdateExpression=(
+            'SET termsVersion = :tv, termsAcceptedAt = :now, '
+            'privacyVersion = :pv, transferConsentAt = :now, '
+            'marketingOptIn = :mkt, marketingOptInAt = :now, '
+            'consentSource = :src, '
+            'consentHistory = list_append(if_not_exists(consentHistory, :empty), :entry)'
+        ),
+        ExpressionAttributeValues={
+            ':tv': TERMS_VERSION,
+            ':pv': PRIVACY_VERSION,
+            ':now': now,
+            ':mkt': marketing,
+            ':src': source,
+            ':entry': [history_entry],
+            ':empty': [],
+        },
+    )
+
+
+def send_agreement_email(email, first_name):
+    """Send agreement confirmation email after consent."""
+    name = first_name or 'there'
+    subject = 'IKO CFO - your agreement with us'
+    body_text = f"""Hello {name},
+
+You agreed to version {TERMS_VERSION} of the IKO CFO Terms and Conditions on {datetime.now(timezone.utc).strftime('%d %B %Y')}.
+
+Terms and Conditions: {APP_URL}/terms
+Privacy Notice: {APP_URL}/privacy
+Refunds and Cancellation Policy: {APP_URL}/refunds
+
+You can read, save or print them at any time. If you did not create this account, reply to this email.
+"""
+    body_html = f"""
+<div style="font-family: Arial, sans-serif; max-width: 480px; margin: 0 auto; padding: 32px;">
+  <h2 style="color: #8458a3;">IKO CFO</h2>
+  <p>Hello {name},</p>
+  <p>You agreed to version {TERMS_VERSION} of the IKO CFO Terms and Conditions on {datetime.now(timezone.utc).strftime('%d %B %Y')}.</p>
+  <div style="background: #f9f9ff; border-radius: 8px; padding: 20px; margin: 20px 0;">
+    <p><a href="{APP_URL}/terms" style="color: #8458a3;">Terms and Conditions</a></p>
+    <p><a href="{APP_URL}/privacy" style="color: #8458a3;">Privacy Notice</a></p>
+    <p><a href="{APP_URL}/refunds" style="color: #8458a3;">Refunds and Cancellation Policy</a></p>
+  </div>
+  <p style="color: #666;">You can read, save or print them at any time.</p>
+  <p style="color: #999; font-size: 12px;">If you did not create this account, reply to this email.</p>
+</div>
+"""
+    return send_email(email, subject, body_text, body_html)
 
 
 APP_URL = os.environ.get('APP_URL', 'https://main.d3e8omyd97oi7s.amplifyapp.com')
@@ -1473,6 +1664,11 @@ def handle_accept_invite(body):
     if user.get('status') != 'invited':
         return response(400, {'error': 'This invitation has already been accepted.'})
 
+    # Validate consent
+    consent_error = validate_consent_body(body)
+    if consent_error:
+        return response(400, {'error': consent_error})
+
     # Set password, mark verified and active
     table.update_item(
         Key={'email': email},
@@ -1485,12 +1681,62 @@ def handle_accept_invite(body):
         },
     )
 
+    # Write consent
+    write_consent(email, 'invite', body)
+
+    # Send agreement email
+    send_agreement_email(email, user.get('firstName', ''))
+
     # Return user data so frontend can set session
     user['verified'] = True
     user['status'] = 'active'
+    user['termsVersion'] = TERMS_VERSION
+    user['privacyVersion'] = PRIVACY_VERSION
+    user['marketingOptIn'] = bool(body.get('marketingOptIn', False))
     user_data = build_user_data(user)
 
     return response(200, {'user': user_data, 'mfaSetupRequired': True})
+
+
+def handle_consent(body):
+    """Handle re-consent flow: verify consent token, write consent, return user."""
+    consent_token = body.get('consentToken', '')
+    if not consent_token:
+        return response(400, {'error': 'Consent token is required.'})
+
+    email = verify_consent_token(consent_token)
+    if not email:
+        return response(401, {'error': 'Consent session expired. Please log in again.'})
+
+    consent_error = validate_consent_body(body)
+    if consent_error:
+        return response(400, {'error': consent_error})
+
+    try:
+        result = table.get_item(Key={'email': email})
+    except ClientError:
+        return response(500, {'error': 'Database error.'})
+
+    if 'Item' not in result:
+        return response(404, {'error': 'User not found.'})
+
+    user = result['Item']
+
+    write_consent(email, 'reconsent', body)
+    send_agreement_email(email, user.get('firstName', ''))
+
+    # Update last login
+    table.update_item(
+        Key={'email': email},
+        UpdateExpression='SET lastLoginAt = :t',
+        ExpressionAttributeValues={':t': now_iso()},
+    )
+
+    # Refresh user data with new consent
+    user['termsVersion'] = TERMS_VERSION
+    user['privacyVersion'] = PRIVACY_VERSION
+    user['marketingOptIn'] = bool(body.get('marketingOptIn', False))
+    return response(200, {'user': build_user_data(user)})
 
 
 def handle_admin_edit_user(email, body):
@@ -2695,6 +2941,9 @@ def lambda_handler(event, context):
 
     if method == 'POST' and path == '/auth/accept-invite':
         return handle_accept_invite(body)
+
+    if method == 'POST' and path == '/auth/consent':
+        return handle_consent(body)
 
     # /admin/users/{email}/edit
     if method == 'PUT' and '/admin/users/' in path and path.endswith('/edit'):

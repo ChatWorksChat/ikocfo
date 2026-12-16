@@ -51,13 +51,24 @@ export function addHistoryEntry(email, entry) {
     date: new Date().toISOString(),
   });
   setJSON(STORAGE_KEYS.history, all);
+  // Increment persistent usage counter (survives history clears)
+  const prev = parseInt(localStorage.getItem(STORAGE_KEYS.usage) || '0', 10);
+  localStorage.setItem(STORAGE_KEYS.usage, String(prev + 1));
+}
+
+export function clearHistory(email) {
+  const all = getJSON(STORAGE_KEYS.history) || {};
+  delete all[email];
+  setJSON(STORAGE_KEYS.history, all);
+  // Usage key is intentionally preserved
 }
 
 // --- Usage Tracking ---
 
 export function getUsageCount(email) {
-  const history = getHistory(email);
-  return history.length;
+  const usageKey = parseInt(localStorage.getItem(STORAGE_KEYS.usage) || '0', 10);
+  const historyLen = getHistory(email).length;
+  return Math.max(usageKey, historyLen);
 }
 
 export function canAnalyze(user) {

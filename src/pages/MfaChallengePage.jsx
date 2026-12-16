@@ -50,6 +50,13 @@ export default function MfaChallengePage() {
     const result = await verifyMfa(mfaToken, trimmed, method);
     setLoading(false);
 
+    if (result.consentRequired) {
+      navigate('/consent', {
+        state: { consentToken: result.consentToken, firstConsent: result.firstConsent, marketingOptIn: result.marketingOptIn },
+        replace: true,
+      });
+      return;
+    }
     if (result.success) {
       navigate('/dashboard', { replace: true });
     } else {
@@ -71,6 +78,13 @@ export default function MfaChallengePage() {
     const result = await verifyMfa(mfaToken, trimmed, 'otp');
     setLoading(false);
 
+    if (result.consentRequired) {
+      navigate('/consent', {
+        state: { consentToken: result.consentToken, firstConsent: result.firstConsent, marketingOptIn: result.marketingOptIn },
+        replace: true,
+      });
+      return;
+    }
     if (result.success) {
       navigate('/dashboard', { replace: true });
     } else {
@@ -112,6 +126,13 @@ export default function MfaChallengePage() {
       const verifyResult = await verifyWebAuthnAuth(mfaToken, authResponse);
       setLoading(false);
 
+      if (verifyResult.consentRequired) {
+        navigate('/consent', {
+          state: { consentToken: verifyResult.consentToken, firstConsent: verifyResult.firstConsent, marketingOptIn: verifyResult.marketingOptIn },
+          replace: true,
+        });
+        return;
+      }
       if (verifyResult.success) {
         navigate('/dashboard', { replace: true });
       } else {
